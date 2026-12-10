@@ -254,12 +254,10 @@ func _get_current_eta_min() -> int:
 	return maxi(1, int(ceil(effective_total * (1.0 - ratio))))
 
 func _is_running_late() -> bool:
-	if traffic_delay_min > 0:
-		return true
 	if scheduled_total_min > 0.0:
 		var projected_arrival: float = GameState.get_total_game_minutes() + float(_get_current_eta_min())
 		return projected_arrival > (scheduled_total_min + 1.0)
-	return false
+	return traffic_delay_min > 0
 
 func _update_time_hud() -> void:
 	if not clock_now_label:
@@ -422,12 +420,18 @@ func _trigger_client_message() -> void:
 	var buyer: String = str(GameState.active_order.get("buyer_name", "El cliente"))
 	var eta: int = _get_current_eta_min()
 	is_late_message = _is_running_late()
+	var minutes_until_appt: float = scheduled_total_min - GameState.get_total_game_minutes() if scheduled_total_min > 0.0 else 0.0
 
 	if is_late_message:
 		decision_title_label.text = "⚠️ MENSAJE DE %s" % buyer.to_upper()
 		decision_body_label.text = "\"¿Te falta mucho? Ya llevo rato esperando...\""
 		decision_btn_1.text = "Avisar (~%d min)\nManejando (30%% multa)" % eta
 		decision_btn_2.text = "Orillarse seguro\nAvisar (~%d min)" % eta
+	elif minutes_until_appt > 15.0:
+		decision_title_label.text = "💬 MENSAJE DE %s" % buyer.to_upper()
+		decision_body_label.text = "\"¿Todo bien? Nos vemos a las %s.\"" % _format_total_minutes(scheduled_total_min)
+		decision_btn_1.text = "Confirmar manejando\n(30% multa)"
+		decision_btn_2.text = "Orillarse seguro\n(+1 min)"
 	else:
 		decision_title_label.text = "💬 MENSAJE DE %s" % buyer.to_upper()
 		decision_body_label.text = "\"¿Ya vienes en camino? Aquí te espero.\""
@@ -437,7 +441,6 @@ func _trigger_client_message() -> void:
 	_enter_decision_slow_mo("message", 14.0)
 	if notification_audio:
 		notification_audio.play()
-
 func _on_decision_btn_1_pressed() -> void:
 	var current_type: String = active_decision_type
 	_exit_decision_slow_mo()
