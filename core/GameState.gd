@@ -6,6 +6,16 @@ var business_type: String = "electronics"
 var capital: float = 5000.0        # Dinero para surtir mercancía
 var goal_progress: float = 0.0     # Ganancia neta acumulada hacia la meta
 
+# --- Estado del Vehículo (Bloque 2.3) ---
+signal vehicle_updated()
+
+var fuel_level: float = 100.0         # Porcentaje de tanque (0.0 a 100.0)
+var odometer_km: float = 0.0          # Kilómetros acumulados totales
+var next_service_km: float = 45.0     # Próximo mantenimiento (ej. servicio/llantas)
+var needs_maintenance: bool = false
+var fuel_cost_per_tank: float = 650.0 # Costo de llenar el tanque al 100%
+var service_cost: float = 1200.0      # Costo base del taller
+
 # Meta activa
 var active_goal_name: String = "Pay Rent"
 var active_goal_target: float = 3000.0
@@ -46,8 +56,9 @@ signal day_changed(new_day: int)
 var time_in_minutes: float = 480.0 # Inicia a las 08:00 AM (8 * 60)
 var is_clock_running: bool = false
 var clock_speed: float = 1.0 # 0.0 = pausa, 1.0 = normal, 2.5 = rápido
-var base_minutes_per_second: float = 2.0 # A velocidad 1x: 1 seg real = 2 min en juego
+var base_minutes_per_second: float = 1.0 # A velocidad 1x: 1 seg real = 2 min en juego
 var is_time_paused: bool = false
+var is_driving_clock_mode: bool = false # Cuando manejas, CarDashboard controla el reloj exacto
 
 var _last_emitted_minute: int = -1
 var _current_phase: DayPhase = DayPhase.MORNING
@@ -59,7 +70,7 @@ func toggle_time_pause() -> bool:
 func _process(delta: float) -> void:
 	if not is_clock_running or clock_speed <= 0.0:
 		return
-	if is_time_paused:
+	if is_time_paused or is_driving_clock_mode:
 		return
 	advance_time(delta * base_minutes_per_second * clock_speed)
 
@@ -99,7 +110,10 @@ func set_clock_speed(multiplier: float) -> void:
 	clock_speed = clampf(multiplier, 0.0, 5.0)
 
 func toggle_fast_forward() -> float:
-	clock_speed = 2.5 if clock_speed < 2.0 else 1.0
+	if clock_speed < 2.0:
+		clock_speed = 5.0
+	else:
+		clock_speed = 1.0
 	return clock_speed
 
 func start_new_day() -> void:
@@ -156,8 +170,7 @@ const KM_PER_MAP_UNIT: float = 0.15 # Escala: 100 unidades de mapa = 15 km de la
 const FUEL_COST_PER_KM: float = 2.8 # Consumo base en pesos MXN por km aprox.
 
 var current_location_id: String = "casa"
-var odometer_km: float = 0.0
-var fuel_level: float = 100.0 # Porcentaje de 0.0 a 100.0
+
 
 var city_locations: Dictionary = {
 	"casa": {
@@ -290,7 +303,7 @@ signal goals_updated(level: int, goals: Array)
 signal goal_completed(goal: Dictionary)
 signal level_completed(completed_level: int, next_level: int)
 
-var current_level: int = 2
+var current_level: int = 1
 var active_goals: Array[Dictionary] = []
 
 # Plantillas base de metas por nivel (puedes editar montos o nombres luego)
@@ -418,7 +431,9 @@ func save_game() -> bool:
 		"odometer_km": odometer_km,
 		"fuel_level": fuel_level,
 		"current_level": current_level,
-		"active_goals": active_goals
+		"active_goals": active_goals,
+		"next_service_km": next_service_km,
+		"needs_maintenance": needs_maintenance
 	}
 
 	var file: FileAccess = FileAccess.open_encrypted_with_pass(SAVE_PATH, FileAccess.WRITE, SAVE_PASS)
@@ -460,6 +475,8 @@ func load_game() -> bool:
 	current_location_id = String(data.get("current_location_id", "casa"))
 	odometer_km = float(data.get("odometer_km", 0.0))
 	fuel_level = float(data.get("fuel_level", 100.0))
+	next_service_km = float(data.get("next_service_km", 45.0))
+	needs_maintenance = bool(data.get("needs_maintenance", false))
 	current_level = int(data.get("current_level", 1))
 
 	active_goals.clear()
@@ -477,9 +494,9 @@ func load_game() -> bool:
 
 	goals_updated.emit(current_level, active_goals)
 	time_updated.emit(current_day, get_current_hour(), get_current_minute(), get_formatted_time())
+	vehicle_updated.emit()
 	game_loaded.emit()
 	return true
-
 func delete_save() -> void:
 	if has_save_file():
 		DirAccess.remove_absolute(SAVE_PATH)
@@ -1014,14 +1031,33 @@ func propose_delivery_location(chat_id: int, loc_id: String) -> String:
 	var dist_for_client: float = float(get_leg_summary(origin_id, loc_id).get("distance_km", 0.0))
 	var arch_id: String = String(chat.get("archetype_id", "serio"))
 
-	# El cliente urgido tolera más distancia; en punto medio toleran un poco más
-	var max_comfortable_km: float = 2.5
+	# Umbrales calibrados a la escala real del mapa (/ 30.0)
+	var max_comfortable_km: float = 1.4
 	if arch_id == "urgido":
-		max_comfortable_km = 4.0
+		max_comfortable_km = 2.4
 	elif loc_id == "punto_medio":
-		max_comfortable_km = 3.2
+		max_comfortable_km = 1.8
 
-	var accepts_player_spot: bool = (loc_id == origin_id) or (dist_for_client <= max_comfortable_km)
+	var accepts_player_spot: bool = false
+	var rejected_home_security: bool = false
+
+	if loc_id == "a_domicilio":
+		# 80% acepta a domicilio; 20% prefiere un punto público por seguridad
+		if randf() < 0.80:
+			accepts_player_spot = true
+		else:
+			accepts_player_spot = false
+			rejected_home_security = true
+	elif loc_id == origin_id:
+		# Si le atinaste justo a su zona, acepta seguro
+		accepts_player_spot = true
+	elif dist_for_client <= max_comfortable_km:
+		# Le queda cerca, pero aún puede preferir su zona (70% acepta, 30% negocia)
+		accepts_player_spot = randf() < 0.70
+	else:
+		# Le queda retirado: la mayoría contrapropone (20% acepta; 40% si es urgido)
+		var stretch_chance: float = 0.40 if arch_id == "urgido" else 0.20
+		accepts_player_spot = randf() < stretch_chance
 
 	if accepts_player_spot:
 		chat["location_id"] = loc_id
@@ -1030,30 +1066,43 @@ func propose_delivery_location(chat_id: int, loc_id: String) -> String:
 		vars["ubicacion"] = chosen_info["name"]
 		vars["precio"] = "$%d" % int(chat["offered_price"])
 		vars["oferta"] = "$%d" % int(chat["offered_price"])
+		chat["vars"] = vars
 		append_chat_message(chat_id, "client", "Perfecto, me queda bien en %s. ¿Qué día y a qué hora nos vemos?" % chosen_info["name"])
 		chat["stage"] = "scheduling"
 		chats_updated.emit()
 		return "accepted"
 	else:
-		# El cliente contrapropone su propia zona de origen
+		# El cliente contrapropone su zona o un punto público seguro
 		var counter_id: String = origin_id
-		if counter_id == loc_id or counter_id == "":
-			counter_id = "a_domicilio"
+		if rejected_home_security:
+			if counter_id == "" or counter_id == "a_domicilio":
+				counter_id = "punto_medio"
+		else:
+			if counter_id == loc_id or counter_id == "":
+				counter_id = "a_domicilio"
+
 		var counter_info: Dictionary = get_route_with_fuel(counter_id)
 		chat["counter_location_id"] = counter_id
-		append_chat_message(
-			chat_id,
-			"client",
-			"%s me queda retirado (como a %.1f km de donde estoy). Sí lo quiero, pero mejor en %s, ¿puedes venir para acá?" % [
+
+		var counter_msg: String = ""
+		if rejected_home_security:
+			counter_msg = "Por seguridad prefiero no pasar mi dirección. ¿Mejor nos vemos en %s?" % counter_info["name"]
+		elif dist_for_client > max_comfortable_km:
+			counter_msg = "%s me queda retirado (como a %.1f km de donde estoy). Sí lo quiero, pero mejor en %s, ¿puedes venir para acá?" % [
 				chosen_info["name"],
 				dist_for_client,
 				counter_info["name"]
 			]
-		)
+		else:
+			counter_msg = "Se me complica moverme hasta %s ahorita. Sí lo quiero, pero mejor en %s, ¿puedes venir para acá?" % [
+				chosen_info["name"],
+				counter_info["name"]
+			]
+
+		append_chat_message(chat_id, "client", counter_msg)
 		chat["stage"] = "counter_location"
 		chats_updated.emit()
 		return "counter_location"
-
 func respond_counter_location(chat_id: int, accept_counter: bool) -> String:
 	var chat: Dictionary = get_chat_by_id(chat_id)
 	if chat.is_empty() or chat["status"] != "open":
@@ -1245,3 +1294,58 @@ func get_open_chats_count() -> int:
 		if st == "open" or st == "scheduled" or st == "accepted":
 			count += 1
 	return count
+
+func consume_vehicle_distance(km: float) -> void:
+	if km <= 0.0:
+		return
+	odometer_km = snappedf(odometer_km + km, 0.1)
+	# ~2.2% del tanque por cada km recorrido (un tanque rinde ~45 km de ciudad)
+	fuel_level = maxf(0.0, snappedf(fuel_level - (km * 2.2), 0.1))
+	if odometer_km >= next_service_km:
+		needs_maintenance = true
+	vehicle_updated.emit()
+
+func get_refuel_cost() -> float:
+	var missing_ratio: float = clampf((100.0 - fuel_level) / 100.0, 0.0, 1.0)
+	if missing_ratio <= 0.02:
+		return 0.0
+	return maxf(50.0, snappedf(missing_ratio * fuel_cost_per_tank, 10.0))
+
+func refuel_vehicle() -> bool:
+	var cost: float = get_refuel_cost()
+	if cost <= 0.0 or capital < cost:
+		return false
+	capital = maxf(0.0, capital - cost)
+	fuel_level = 100.0
+	save_game()
+	vehicle_updated.emit()
+	return true
+
+func repair_vehicle() -> bool:
+	if not needs_maintenance or capital < service_cost:
+		return false
+	capital = maxf(0.0, capital - service_cost)
+	needs_maintenance = false
+	next_service_km = odometer_km + 55.0
+	save_game()
+	vehicle_updated.emit()
+	return true
+
+func get_active_order_risk_level() -> float:
+	# Devuelve un valor entre 0.0 (seguro) y 1.0 (máxima tensión) para el parpadeo rojo
+	if active_order.is_empty():
+		return 0.0
+	var risk: float = 0.0
+	var profile: Dictionary = active_order.get("profile", {})
+	var red_flags: int = int(profile.get("red_flag_score", 0))
+	risk += float(red_flags) * 0.25
+
+	var arch_id: String = String(active_order.get("archetype_id", "serio"))
+	if arch_id == "sospechoso":
+		risk += 0.35
+
+	var hour: int = get_current_hour()
+	if hour >= 20 or hour < 6:
+		risk += 0.30 # Entregar de noche sube la tensión
+
+	return clampf(risk, 0.0, 1.0)

@@ -601,7 +601,7 @@ func _on_time_updated(day: int, _hour: int, _minute: int, formatted_time: String
 
 func _on_speed_button_pressed() -> void:
 	var new_speed: float = GameState.toggle_fast_forward()
-	speed_button.text = "1x" if new_speed < 2.0 else "2.5x"
+	speed_button.text = "1x" if new_speed < 2.0 else "5x"
 	
 func _render_route_planner() -> void:
 	_clear_container(chat_box)
